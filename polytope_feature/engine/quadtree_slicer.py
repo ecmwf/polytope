@@ -37,10 +37,11 @@ class QuadTreeSlicer(Engine):
     # All lat/lon polytopes of a node are resolved together into a single bulk leaf.
     batches_polytopes = True
 
-    def _query_points(self, polytope):
+    def _query_points(self, polytope, lon_ax=None):
         """Return this polytope's points as plain (lat, lon) tuples, regardless of the axis
         order the shape was originally declared with (see shapes.py)."""
-        return reorder_points(polytope)
+        points = [(lat, lon_ax._remap_val_to_axis_range(lon)) for lat, lon in polytope.points]
+        return reorder_points(points, polytope.axes())
 
     def extract_single(self, datacube, polytope):
         """Return the point-cloud indexes selected by one polytope."""
@@ -51,7 +52,7 @@ class QuadTreeSlicer(Engine):
             # Each nearest polytope carries its own query point(s) and k, so it can be
             # resolved on its own: this keeps the result (and tag) tied to the request.
             idxs = []
-            for query in self._query_points(polytope):
+            for query in self._query_points(polytope, datacube._axes["longitude"]):
                 if use_rust:
                     idxs.extend(self.quad_tree.k_nearest_neighbor(query, polytope.k) or [])
                 else:

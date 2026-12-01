@@ -15,14 +15,13 @@ def axis_permutation(axes):
     return [axes.index(name) for name in CANONICAL_AXES]
 
 
-def reorder_points(polytope):
+def reorder_points(points, axes):
     """Return this polytope's points as plain (lat, lon) tuples, regardless of the axis order
     the shape was originally declared with."""
-    axes = list(polytope.axes())
     if axes == list(CANONICAL_AXES):
-        return [tuple(pt) for pt in polytope.points]
+        return [tuple(pt) for pt in points]
     perm = axis_permutation(axes)
-    return [tuple(pt[i] for i in perm) for pt in polytope.points]
+    return [tuple(pt[i] for i in perm) for pt in points]
 
 
 def canonical_polytope(polytope):
