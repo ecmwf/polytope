@@ -8,7 +8,7 @@ use pyo3::exceptions::PyRuntimeError;
 
 // TODO: look at rust built in arena
 
-use crate::slicing_tools::{is_contained_in, slice_in_two};
+use crate::slicing_tools::{convex_hull_order, is_contained_in, slice_in_two};
 use crate::distance::{dist2, box_dist2};
 
 use std::collections::BinaryHeap;
@@ -140,9 +140,15 @@ impl QuadTree {
     fn query_polygon(&self, node_idx: usize, mut polygon_points: Option<Vec<(f64, f64)>>)  -> PyResult<HashSet<usize>> {
         let mut results: HashSet<usize> = HashSet::new();
 
+        // Normalize the caller-supplied vertices into an ordered convex ring *once* up
+        // front. `slice_in_two` preserves both convexity and vertex ordering through
+        // every recursive split, so this single hull computation is all that's needed
+        // for the whole query - the previous implementation recomputed a convex hull at
+        // every slice (up to 3 times per tree node visited), which was pure overhead.
         let mut processed_polygon_points: Option<Vec<[f64; 2]>> = polygon_points
             .take()
-            .map(|pts| pts.into_iter().map(|(x, y)| [x, y]).collect());
+            .map(|pts| pts.into_iter().map(|(x, y)| [x, y]).collect())
+            .map(|pts: Vec<[f64; 2]>| if pts.len() >= 3 { convex_hull_order(&pts) } else { pts });
 
         let query_result: Result<(), Box<dyn Error>> = self._query_polygon(node_idx, processed_polygon_points.as_mut(), &mut results);
 
@@ -376,19 +382,24 @@ impl QuadTree {
         let (cx, cy) = self.get_center(node_idx).unwrap();
         let child_idxs = self.get_children_idxs(node_idx);
 
+        // NOTE: this must be a mutually exclusive partition of the plane into exactly one
+        // quadrant per point. Using independent `<=`/`>=` checks on both axes (as before)
+        // would insert any point lying exactly on a split line into two (or even all four,
+        // for a point at the exact center) quadrants. That duplication is harmless for
+        // `query_polygon` (its results are deduplicated through a `HashSet`), but it breaks
+        // `k_nearest_neighbor`: the same point index could then be pushed into the k-heap
+        // multiple times, wasting heap slots and silently dropping the true k-th nearest
+        // neighbour from the result.
         if *x <= cx {
             if *y <= cy {
                 self.insert(pt_index, child_idxs[0], pts_ref);
-            }
-            if *y >= cy {
+            } else {
                 self.insert(pt_index, child_idxs[1], pts_ref);
             }
-        }
-        if *x >= cx {
+        } else {
             if *y <= cy {
                 self.insert(pt_index, child_idxs[2], pts_ref);
-            }
-            if *y >= cy {
+            } else {
                 self.insert(pt_index, child_idxs[3], pts_ref);
             }
         }
@@ -463,47 +474,85 @@ impl QuadTree {
     ) -> Result<(), Box<dyn std::error::Error>> {
         if let Some(points) = polygon_points {
 
-            // Sort points based on the first coordinate
-            points.sort_unstable_by(|a, b| a.partial_cmp(&b).unwrap());
-            let mut quadrant_points = self.quadrant_rectangle_points(node_idx)?;
-            if *points == quadrant_points {
-                results.extend(self.find_nodes_in(node_idx));
-            } else {
-                let children_idxs = self.get_children_idxs(node_idx);
-                if !children_idxs.is_empty() {
-                    let quadtree_center = self.get_center(node_idx)?;
+            let (node_min, node_max) = self.node_bbox_points(node_idx)?;
+            let (poly_min, poly_max) = polygon_bbox(points);
 
-                    // TODO: optimisation: if polygon is entirely within one of the child quadrants, don't need to do slice_in_two really
-    
-                    let (left_polygon, right_polygon) = slice_in_two(Some(points), quadtree_center.0, 0)?;
-                    let (q1_polygon, q2_polygon) = slice_in_two(left_polygon.as_ref(), quadtree_center.1, 1)?;
-                    let (q3_polygon, q4_polygon) = slice_in_two(right_polygon.as_ref(), quadtree_center.1, 1)?;
-    
-                    if let Some(mut poly) = q1_polygon {
-                        self._query_polygon(children_idxs[0], Some(poly.as_mut()), results)?;
-                    }
-                    if let Some(mut poly) = q2_polygon {
-                        self._query_polygon(children_idxs[1], Some(poly.as_mut()), results)?;
-                    }
-                    if let Some(mut poly) = q3_polygon {
-                        self._query_polygon(children_idxs[2], Some(poly.as_mut()), results)?;
-                    }
-                    if let Some(mut poly) = q4_polygon {
-                        self._query_polygon(children_idxs[3], Some(poly.as_mut()), results)?;
-                    }
-                } else {
-                    let filtered_nodes: Vec<usize> = self
-                        .get_point_idxs(node_idx)
-                        .into_iter()
-                        .filter(|&node| {
-                            let (x, y) = self.points[node];
-                            is_contained_in([x, y], &points)
-                        })
-                        .collect();
-                    results.extend(filtered_nodes);
+            // Fast path 1: this node's bounding box doesn't overlap the query polygon's
+            // bounding box at all, so nothing in this subtree (however large) can match.
+            // Skip entirely without touching `slice_in_two`. This is the main win for
+            // large-region queries: most of the tree is pruned by a handful of float
+            // comparisons instead of being sliced level by level.
+            if poly_max[0] < node_min[0]
+                || poly_min[0] > node_max[0]
+                || poly_max[1] < node_min[1]
+                || poly_min[1] > node_max[1]
+            {
+                return Ok(());
+            }
+
+            // Fast path 2: this node's rectangle is entirely covered by the query polygon.
+            // We test this cheaply by checking that all 4 corners of the rectangle lie
+            // inside the polygon: the polygon here is always convex (by construction, see
+            // `slice_in_two`), and a convex polygon is the intersection of half-planes, so
+            // if every corner of the rectangle satisfies every half-plane, the whole
+            // rectangle (the convex hull of its corners) does too. When this holds we can
+            // grab the entire subtree in one shot instead of recursing with `slice_in_two`
+            // all the way down to the leaves.
+            let quadrant_points = self.quadrant_rectangle_points(node_idx)?;
+            if quadrant_points
+                .iter()
+                .all(|&[x, y]| is_contained_in([x, y], points))
+            {
+                results.extend(self.find_nodes_in(node_idx));
+                return Ok(());
+            }
+
+            let children_idxs = self.get_children_idxs(node_idx);
+            if !children_idxs.is_empty() {
+                let quadtree_center = self.get_center(node_idx)?;
+
+                let (left_polygon, right_polygon) = slice_in_two(Some(points), quadtree_center.0, 0)?;
+                let (q1_polygon, q2_polygon) = slice_in_two(left_polygon.as_ref(), quadtree_center.1, 1)?;
+                let (q3_polygon, q4_polygon) = slice_in_two(right_polygon.as_ref(), quadtree_center.1, 1)?;
+
+                if let Some(mut poly) = q1_polygon {
+                    self._query_polygon(children_idxs[0], Some(poly.as_mut()), results)?;
                 }
+                if let Some(mut poly) = q2_polygon {
+                    self._query_polygon(children_idxs[1], Some(poly.as_mut()), results)?;
+                }
+                if let Some(mut poly) = q3_polygon {
+                    self._query_polygon(children_idxs[2], Some(poly.as_mut()), results)?;
+                }
+                if let Some(mut poly) = q4_polygon {
+                    self._query_polygon(children_idxs[3], Some(poly.as_mut()), results)?;
+                }
+            } else {
+                let filtered_nodes: Vec<usize> = self
+                    .get_point_idxs(node_idx)
+                    .into_iter()
+                    .filter(|&node| {
+                        let (x, y) = self.points[node];
+                        is_contained_in([x, y], &points)
+                    })
+                    .collect();
+                results.extend(filtered_nodes);
             }
         }
         Ok(())
     }
+}
+
+fn polygon_bbox(points: &[[f64; 2]]) -> ([f64; 2], [f64; 2]) {
+    let mut min_x = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for &[x, y] in points {
+        if x < min_x { min_x = x; }
+        if x > max_x { max_x = x; }
+        if y < min_y { min_y = y; }
+        if y > max_y { max_y = y; }
+    }
+    ([min_x, min_y], [max_x, max_y])
 }
