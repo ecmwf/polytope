@@ -2,7 +2,6 @@
 
 use pyo3::prelude::*;   // Do not use * for importing here
 
-use std::collections::HashSet;
 use std::error::Error;
 use pyo3::exceptions::PyRuntimeError;
 
@@ -137,8 +136,16 @@ impl QuadTree {
     }
 
 
-    fn query_polygon(&self, node_idx: usize, mut polygon_points: Option<Vec<(f64, f64)>>)  -> PyResult<HashSet<usize>> {
-        let mut results: HashSet<usize> = HashSet::new();
+    fn query_polygon(&self, node_idx: usize, mut polygon_points: Option<Vec<(f64, f64)>>)  -> PyResult<Vec<usize>> {
+        // A plain `Vec` (rather than a `HashSet`) is correct here, not just faster: the
+        // quadtree's insertion routes every point into exactly one leaf (mutually
+        // exclusive quadrant partition, see `insert_into_children`), and this traversal
+        // visits each leaf/subtree at most once, so the same point index can never be
+        // pushed twice. Avoiding the hashing/probing cost of a `HashSet` matters because
+        // once the quadtree itself is cached (its one-time build cost amortised away),
+        // this traversal plus the final Rust->Python collection conversion is what
+        // dominates the time of a query.
+        let mut results: Vec<usize> = Vec::new();
 
         // Normalize the caller-supplied vertices into an ordered convex ring *once* up
         // front. `slice_in_two` preserves both convexity and vertex ordering through
@@ -385,11 +392,11 @@ impl QuadTree {
         // NOTE: this must be a mutually exclusive partition of the plane into exactly one
         // quadrant per point. Using independent `<=`/`>=` checks on both axes (as before)
         // would insert any point lying exactly on a split line into two (or even all four,
-        // for a point at the exact center) quadrants. That duplication is harmless for
-        // `query_polygon` (its results are deduplicated through a `HashSet`), but it breaks
-        // `k_nearest_neighbor`: the same point index could then be pushed into the k-heap
-        // multiple times, wasting heap slots and silently dropping the true k-th nearest
-        // neighbour from the result.
+        // for a point at the exact center) quadrants. `query_polygon` now relies on this
+        // exclusivity to collect results in a plain `Vec` instead of a `HashSet` (no
+        // duplicate index could ever occur), and it also breaks `k_nearest_neighbor`: the
+        // same point index could then be pushed into the k-heap multiple times, wasting
+        // heap slots and silently dropping the true k-th nearest neighbour from the result.
         if *x <= cx {
             if *y <= cy {
                 self.insert(pt_index, child_idxs[0], pts_ref);
@@ -470,7 +477,7 @@ impl QuadTree {
         &self,
         node_idx: usize,
         polygon_points: Option<&mut Vec<[f64; 2]>>,
-        results: &mut HashSet<usize>,
+        results: &mut Vec<usize>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         if let Some(points) = polygon_points {
 
