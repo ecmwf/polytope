@@ -84,6 +84,14 @@ class Config(ConfigModel):
     alternative_axes: Optional[List[GribJumpAxesConfig]] = []
     use_catalogue: Optional[bool] = False
     engine_options: Optional[Dict[str, str]] = {}
+    # Whether to keep built (grid) quadtrees in an in-memory, process-wide cache, keyed
+    # by the grid's md5 hash. False (the default) disables caching entirely, so a
+    # Polytope object built with the "quadtree"/"optimised_quadtree" engine rebuilds
+    # its point cloud's quadtree every time, exactly as before this option existed.
+    # Set this to True in a long-running process (e.g. a server) that repeatedly
+    # builds Polytope objects against a small set of known grids, to avoid rebuilding
+    # the same quadtree on every request.
+    cache_quadtrees: Optional[bool] = False
 
 
 class PolytopeOptions(ABC):
@@ -99,6 +107,7 @@ class PolytopeOptions(ABC):
         alternative_axes = config_options.alternative_axes
         use_catalogue = config_options.use_catalogue
         engine_options = config_options.engine_options
+        cache_quadtrees = config_options.cache_quadtrees
 
         return (
             axis_config,
@@ -107,6 +116,7 @@ class PolytopeOptions(ABC):
             alternative_axes,
             use_catalogue,
             engine_options,
+            cache_quadtrees,
         )
 
 

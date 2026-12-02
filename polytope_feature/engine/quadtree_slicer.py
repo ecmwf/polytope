@@ -5,6 +5,7 @@ import numpy as np
 from ..datacube.transformations.datacube_cyclic.datacube_cyclic import (
     DatacubeAxisCyclic,
 )
+from ..utility.cache import SimpleCache
 from ._quadtree_axes import canonical_polytope, reorder_points
 from .engine import Engine
 
@@ -17,13 +18,29 @@ except (ModuleNotFoundError, ImportError) as e:
     print(f"Failed to load Rust extension with error: {e}, falling back to Python implementation.")
     from ..datacube.quadtree.quad_tree import QuadTree
 
+# Process-wide, opt-in cache of built quadtrees, keyed by the grid's md5 hash (see
+# ``Datacube.grid_md5_hash``). Disabled by default; a ``Polytope`` built with the
+# ``cache_quadtrees`` option set to ``True`` enables it. Shared by every
+# ``QuadTreeSlicer`` instance in the process, so a server repeatedly instantiating
+# ``Polytope`` for the same grid(s) only pays the cost of building each grid's
+# quadtree once.
+_quadtree_cache = SimpleCache(enabled=False)
+
 
 class QuadTreeSlicer(Engine):
-    def __init__(self, points):
+    def __init__(self, points, cache_key=None, cache_enabled=False):
         # here need to construct quadtree, which is specific to datacube
         # NOTE: should this be inside of the datacube instead that we create the quadtree?
         # TODO: maybe we create the quadtree as soon as we have an unstructured slicer type and return it
         # to the slicer somehow?
+        if cache_enabled:
+            _quadtree_cache.enable()
+        cached = _quadtree_cache.get(cache_key)
+        if cached is not None:
+            logging.debug("Reusing cached point cloud quadtree")
+            self.points, self.quad_tree, self.points_array = cached
+            return
+
         quad_tree = QuadTree()
         # NOTE: the points here are assumed to be lat/lon implicitly
         points = [tuple(point) for point in points]
@@ -33,6 +50,13 @@ class QuadTreeSlicer(Engine):
         self.points = points
         self.quad_tree = quad_tree
         self.points_array = np.asarray(points, dtype=np.float64).reshape(-1, 2)
+
+        # Only cache once the tree is fully built, and only on a successful build (no
+        # exception above): `cache_key` is None whenever the datacube couldn't
+        # identify a known grid (e.g. no mapper transformation, or a test/mock
+        # datacube), so uncacheable datacubes transparently fall back to the
+        # always-rebuild behaviour from before this cache existed.
+        _quadtree_cache.set(cache_key, (self.points, self.quad_tree, self.points_array))
 
     # All lat/lon polytopes of a node are resolved together into a single bulk leaf.
     batches_polytopes = True

@@ -72,6 +72,7 @@ class Polytope:
             alternative_axes,
             use_catalogue,
             engine_options,
+            cache_quadtrees,
         ) = PolytopeOptions.get_polytope_options(options)
         self.datacube = Datacube.create(
             datacube,
@@ -86,6 +87,7 @@ class Polytope:
             for ax_name in self.datacube._axes.keys():
                 engine_options[ax_name] = "hullslicer"
         self.engine_options = engine_options
+        self.cache_quadtrees = cache_quadtrees
         self.engines = self.create_engines()
         self.ax_is_unsliceable = {}
 
@@ -95,7 +97,11 @@ class Polytope:
         if "quadtree" in engine_types:
             # TODO: need to get the corresponding point cloud from the datacube
             quadtree_points = self.datacube.find_point_cloud()
-            engines["quadtree"] = QuadTreeSlicer(quadtree_points)
+            engines["quadtree"] = QuadTreeSlicer(
+                quadtree_points,
+                cache_key=self.datacube.grid_md5_hash,
+                cache_enabled=self.cache_quadtrees,
+            )
         if "optimised_quadtree" in engine_types:
             # TODO: need to get the corresponding point cloud from the datacube
             quadtree_points = self.datacube.find_point_cloud()
