@@ -158,10 +158,16 @@ class GridInterpolator:
         """
         key = tuple(sorted(set(out_indices)))
         if key not in self._cache:
+            # NOTE: `out_indices` must be a list/array, not a plain tuple: `mir`
+            # eventually does `keep[out_indices] = True` on a 1D numpy array, and a
+            # bare tuple there is treated as a per-axis (multi-dimensional) index
+            # rather than a list of positions, raising
+            # "IndexError: too many indices for array". `key` itself stays a tuple
+            # since it is also used as the (hashable) cache dict key above.
             self._cache[key] = self._weight_matrix_cls.from_feature_regrid(
                 self.in_grid,
                 self.out_grid,
-                out_indices=key,
+                out_indices=list(key),
                 kwargs=self._regrid_kwargs(),
             )
         return self._cache[key]
