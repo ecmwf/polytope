@@ -189,11 +189,11 @@ def slice_with_interpolation(polytope_engine, datacube, polytopes):
 
         grid_parents = _find_grid_parent_nodes(request_tree, grid_axes[0])
 
-        # Resolve "nearest"/"surrounding" candidate windows down to the actual nearest
-        # output grid point(s), same as the normal (non-interpolated) path does.
-        if len(datacube.nearest_search) > 0 and hasattr(datacube, "nearest_lat_lon_search"):
-            for node in grid_parents:
-                datacube.nearest_lat_lon_search(node)
+        # A "nearest"/"surrounding" query is already resolved down to the actual nearest
+        # output grid point(s) by `polytope_engine.slice()` itself (see
+        # `engine.nearest_grid.build_grid_node`, which batches every nearest query of a
+        # tree prefix into one `BulkGridTensorIndexNode` child during slicing) -- the
+        # same as the normal (non-interpolated) path, so nothing extra is needed here.
 
         in_mapper = grid_points.grid_spec_to_mapper(interpolator.in_grid_desc)
         lat_ax = datacube._axes[grid_axes[0]]
