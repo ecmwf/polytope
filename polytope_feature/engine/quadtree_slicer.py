@@ -38,10 +38,20 @@ class QuadTreeSlicer(Engine):
     batches_polytopes = True
 
     def _query_points(self, polytope, lon_ax=None):
-        """Return this polytope's points as plain (lat, lon) tuples, regardless of the axis
-        order the shape was originally declared with (see shapes.py)."""
-        points = [(lat, lon_ax._remap_val_to_axis_range(lon)) for lat, lon in polytope.points]
-        return reorder_points(points, polytope.axes())
+        """The polytope's points as (latitude, longitude) tuples, regardless of the axis
+        order the shape was originally declared with (see shapes.py).
+
+        With ``lon_ax``, every longitude is first mapped into that axis' range, which is what a nearest
+        query needs: the point cloud holds the grid's own longitudes, so against a [0, 360] axis a query at
+        -9 degrees is nearest to the smallest longitude of the cloud rather than to the point at 351 -- a
+        request of 10 000 scattered negative longitudes came back as 8 grid points.  Polygons do not go
+        through this: their fragments are already mapped into the axis range when they are split at the
+        seam (``_sub_polytopes``), and mapping them again would move a fragment edge at exactly 360 to 0.
+        """
+        points = reorder_points(polytope)
+        if lon_ax is None:
+            return points
+        return [(lat, lon_ax._remap_val_to_axis_range(lon)) for lat, lon in points]
 
     def extract_single(self, datacube, polytope):
         """Return the point-cloud indexes selected by one polytope."""
@@ -80,7 +90,7 @@ class QuadTreeSlicer(Engine):
 
     def _build_branch(self, ax, node, datacube, next_nodes, api):
         # Resolve every lat/lon polytope on this node in one pass, recording which
-        # polytope tags select each point, and store them in a single bulk leaf.
+        # polytope tags select each point.
         point_tags = {}
         for polytope in node["unsliced_polytopes"]:
             if ax.name not in polytope.axes():
