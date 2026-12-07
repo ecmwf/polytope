@@ -33,5 +33,5 @@ def canonical_polytope(polytope):
         return polytope
     reordered = copy(polytope)
     reordered._axes = list(CANONICAL_AXES)
-    reordered.points = reorder_points(polytope)
+    reordered.points = reorder_points(polytope.points, polytope.axes())
     return reordered

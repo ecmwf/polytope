@@ -48,7 +48,7 @@ class QuadTreeSlicer(Engine):
         through this: their fragments are already mapped into the axis range when they are split at the
         seam (``_sub_polytopes``), and mapping them again would move a fragment edge at exactly 360 to 0.
         """
-        points = reorder_points(polytope)
+        points = reorder_points(polytope.points, polytope.axes())
         if lon_ax is None:
             return points
         return [(lat, lon_ax._remap_val_to_axis_range(lon)) for lat, lon in points]

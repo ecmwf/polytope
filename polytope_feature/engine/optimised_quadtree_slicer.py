@@ -58,7 +58,7 @@ class OptimisedQuadTreeSlicer(Engine):
         self.build_local_quadtree(polytope)
         # extract a single polygon
         if use_rust:
-            polygon_points = self.quad_tree.query_polygon(0, reorder_points(polytope))
+            polygon_points = self.quad_tree.query_polygon(0, reorder_points(polytope.points, polytope.axes()))
         else:
             polygon_points = self.quad_tree.query_polygon(canonical_polytope(polytope))
 
