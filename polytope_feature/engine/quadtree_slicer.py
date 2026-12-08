@@ -88,8 +88,8 @@ class QuadTreeSlicer(Engine):
         exact, unlike trying to teach the quadtree itself about periodicity.
         """
         is_cyclic = getattr(lon_ax, "is_cyclic", False)
-        axis_range = (lon_ax.range[1] - lon_ax.range[0]) if is_cyclic else None
-        offsets = [0.0, axis_range, -axis_range] if is_cyclic else [0.0]
+        axis_range = self._cyclic_axis_range(lon_ax) if is_cyclic else None
+        offsets = [0.0, axis_range, -axis_range] if axis_range else [0.0]
 
         candidates = set()
         for offset in offsets:
@@ -107,13 +107,27 @@ class QuadTreeSlicer(Engine):
         pts = self.points_array[candidate_idxs]
         lat_d = pts[:, 0] - query[0]
         lon_d = pts[:, 1] - query[1]
-        if is_cyclic:
+        if axis_range:
             # Wrap the longitude delta into (-axis_range/2, axis_range/2] so the
             # distance reflects the shortest way around the cyclic axis.
             lon_d = (lon_d + axis_range / 2) % axis_range - axis_range / 2
         d2 = lat_d**2 + lon_d**2
         order = np.argsort(d2)[:k]
         return [candidate_idxs[i] for i in order]
+
+    @staticmethod
+    def _cyclic_axis_range(axis):
+        """The ``(upper - lower)`` period of ``axis``'s cyclic transformation, or None.
+
+        Reads the range straight from the ``DatacubeAxisCyclic`` transformation itself rather
+        than ``axis.range`` (set lazily, as a side effect of a transformation's own remapping
+        calls - eg. ``_remap_val_to_axis_range``), which a fresh axis may not have had
+        populated yet by the time a nearest query reaches this engine.
+        """
+        for t in axis.transformations:
+            if isinstance(t, DatacubeAxisCyclic):
+                return t.range[1] - t.range[0]
+        return None
 
     def _python_knn(self, query, k):
         dists = np.sum((self.points_array - np.asarray(query)) ** 2, axis=1)
