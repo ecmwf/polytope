@@ -16,6 +16,26 @@ class Engine:
     # polytopes to this engine at once instead of rebuilding the prefix per point.
     batches_polytopes = False
 
+    # When True, the engine resolves two axes (eg. latitude/longitude) jointly as a single
+    # 2-D shape, rather than slicing each axis independently one dimension at a time. Point
+    # shapes must therefore not be decomposed into per-axis 1-D polytopes on such engines
+    # (see Polytope.switch_polytope_dim).
+    resolves_axes_jointly = False
+
+    #: The polytopes ``Polytope.slice`` is handing this engine to resolve together on the axis it is
+    #: building, in request order (empty when there are none).  Set per axis of every combination group, so
+    #: an engine only reads it from the ``_build_branch`` call it was set for.
+    batched = ()
+
+    def batches_polytope(self, polytope, datacube, api):
+        """Whether this engine resolves ``polytope`` in a batch rather than one tree descent per polytope.
+
+        Per polytope, because an engine can batch some of the polytopes on its axes and not others: the
+        hullslicer resolves nearest ``Point`` queries on a structured grid's two axes in one pass
+        (:mod:`polytope_feature.engine.nearest_grid`) and everything else one descent at a time.
+        """
+        return self.batches_polytopes
+
     def reset(self):
         """Clear any per-slice state. Called once at the start of every Polytope.slice()."""
         pass
