@@ -268,12 +268,13 @@ class Polytope:
     def switch_polytope_dim(self, request):
         """Keep a ``Point`` two-dimensional where the engine of its axes resolves both coordinates at once.
 
-        That is the quadtree slicer on any point, and the hullslicer on a nearest point of a structured
+        That is any engine whose ``resolves_axes_jointly`` is set (eg. the quadtree slicer and the
+        point-in-polygon slicers on any point), and the hullslicer on a nearest point of a structured
         grid, which it resolves with every other nearest point of the request
         (:mod:`polytope_feature.engine.nearest_grid`).  Otherwise a point is decomposed into one
         1-D polytope per axis, which the engine then slices one axis at a time.
         """
-        joint_axes = {ax for ax, slicer in self.engine_options.items() if slicer == "quadtree"}
+        joint_axes = {ax for ax, slicer in self.engine_options.items() if self.engines[slicer].resolves_axes_jointly}
 
         def resolved_jointly(shape):
             if not isinstance(shape, Point):

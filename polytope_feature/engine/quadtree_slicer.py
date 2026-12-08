@@ -36,6 +36,7 @@ class QuadTreeSlicer(Engine):
 
     # All lat/lon polytopes of a node are resolved together into a single bulk leaf.
     batches_polytopes = True
+    resolves_axes_jointly = True
 
     def _query_points(self, polytope, lon_ax=None):
         """The polytope's points as (latitude, longitude) tuples, regardless of the axis
