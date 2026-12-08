@@ -14,6 +14,8 @@ none of them supported ``method="nearest"`` for Point shapes. These tests exerci
 """
 
 import pytest
+from shapely.geometry import Point as ShapelyPoint  # noqa: E402
+from shapely.geometry.polygon import Polygon as ShapelyPolygon  # noqa: E402
 
 import polytope_feature.engine.optimised_point_in_polygon_slicer as optimised_point_in_polygon_slicer
 import polytope_feature.engine.optimised_quadtree_slicer as optimised_quadtree_slicer
@@ -38,17 +40,33 @@ from polytope_feature.engine.quadtree_slicer import QuadTreeSlicer
 from polytope_feature.polytope import Polytope
 from polytope_feature.shapes import ConvexPolytope, Point
 
-quadtree_slicer.use_rust = False
-quadtree_slicer.QuadTree = PyQuadTree
-optimised_quadtree_slicer.use_rust = False
-optimised_quadtree_slicer.QuadTree = PyQuadTree
-point_in_polygon_slicer.use_rust = False
-optimised_point_in_polygon_slicer.use_rust = False
-from shapely.geometry import Point as ShapelyPoint  # noqa: E402
-from shapely.geometry.polygon import Polygon as ShapelyPolygon  # noqa: E402
 
-optimised_point_in_polygon_slicer.Point = ShapelyPoint
-optimised_point_in_polygon_slicer.Polygon = ShapelyPolygon
+@pytest.fixture(autouse=True, scope="module")
+def _force_pure_python_fallback():
+    """Force the pure-Python fallback path on every 2-D slicer for the tests in this module.
+
+    Using ``monkeypatch`` (undone once every test in this module has run) rather than a plain
+    module-level assignment matters: a bare assignment takes effect as soon as this module is
+    imported, which is during collection -- before any test anywhere has run. Any other test
+    module collected afterwards (eg. test_quad_tree.py, alphabetically after this one) that
+    does ``from quadtree_slicer import use_rust`` would then permanently snapshot ``False``,
+    regardless of how faithfully a plain assignment here was later undone: reverting the
+    *module's* attribute does not change a name some other module already bound from it.
+    Scoping the patch to a fixture instead means it is only ever applied while a test in this
+    module is actually running (well after collection of every test module has finished), so it
+    can never leak into another module's own import-time snapshot of ``use_rust``.
+    """
+    mp = pytest.MonkeyPatch()
+    mp.setattr(quadtree_slicer, "use_rust", False)
+    mp.setattr(quadtree_slicer, "QuadTree", PyQuadTree)
+    mp.setattr(optimised_quadtree_slicer, "use_rust", False)
+    mp.setattr(optimised_quadtree_slicer, "QuadTree", PyQuadTree)
+    mp.setattr(point_in_polygon_slicer, "use_rust", False)
+    mp.setattr(optimised_point_in_polygon_slicer, "use_rust", False)
+    mp.setattr(optimised_point_in_polygon_slicer, "Point", ShapelyPoint, raising=False)
+    mp.setattr(optimised_point_in_polygon_slicer, "Polygon", ShapelyPolygon, raising=False)
+    yield
+    mp.undo()
 
 
 GRID = [(float(lat), float(lon)) for lat in range(5) for lon in range(5)]
@@ -60,6 +78,11 @@ class FakeAxis:
 
     def __init__(self, name):
         self.name = name
+
+    def _remap_val_to_axis_range(self, value):
+        # No transformations: same identity behaviour as a real axis with none (see
+        # DatacubeAxis._remap_val_to_axis_range).
+        return value
 
 
 LAT, LON = FakeAxis("latitude"), FakeAxis("longitude")
@@ -136,6 +159,10 @@ class TestSwitchPolytopeDimCoversAllJointAxesEngines:
         api = object.__new__(Polytope)
         api.engine_options = {"step": "hullslicer"}
         api.engines = {"hullslicer": HullSlicer()}
+        # switch_polytope_dim falls back to nearest_grid.batches_point() for engines that
+        # don't resolve their axes jointly, which needs a datacube to check for a structured
+        # grid mapper (none here, so it answers False and leaves this Point alone).
+        api.datacube = FakeDatacube()
 
         point_shape = Point(["step"], [[1.0]])
         api.switch_polytope_dim(FakeRequest([point_shape]))
