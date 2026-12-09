@@ -2,72 +2,14 @@ from copy import copy
 
 import numpy as np
 
+from polytope_feature.polytope_rs import extract_point_in_poly
+
 from ..datacube.datacube_axis import IntDatacubeAxis
 from ..datacube.tensor_index_tree import TensorIndexTree
 from ..datacube.transformations.datacube_cyclic.datacube_cyclic import (
     DatacubeAxisCyclic,
 )
 from .engine import Engine
-
-use_rust = False
-try:
-    from polytope_feature.polytope_rs import extract_point_in_poly
-
-    use_rust = True
-except (ModuleNotFoundError, ImportError) as e:
-    print(f"Failed to load Rust extension with error: {e}, falling back to Python implementation.")
-
-
-def _convex_hull(points):
-    """Return the vertices of the convex hull of *points* in CCW order.
-
-    Uses a straightforward Graham-scan implementation.  *points* is a sequence
-    of length-2 iterables (e.g. ``[[x0,y0], [x1,y1], ...]``).
-    """
-    pts = [tuple(p) for p in points]
-    pts = sorted(set(pts))
-    if len(pts) <= 1:
-        return pts
-
-    def _cross(o, a, b):
-        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
-
-    lower = []
-    for p in pts:
-        while len(lower) >= 2 and _cross(lower[-2], lower[-1], p) <= 0:
-            lower.pop()
-        lower.append(p)
-
-    upper = []
-    for p in reversed(pts):
-        while len(upper) >= 2 and _cross(upper[-2], upper[-1], p) <= 0:
-            upper.pop()
-        upper.append(p)
-
-    # Concatenate, dropping the last point of each half (duplicates of endpoints).
-    return lower[:-1] + upper[:-1]
-
-
-def _point_in_convex_hull(point, hull):
-    """Return True if *point* lies inside or on the boundary of the convex *hull*.
-
-    *hull* must be a list of vertices in CCW order as returned by ``_convex_hull``.
-    Uses the cross-product sign test: a point is inside a CCW convex polygon iff
-    it is to the left of (or on) every directed edge.
-    """
-    n = len(hull)
-    if n == 0:
-        return False
-    if n == 1:
-        return point[0] == hull[0][0] and point[1] == hull[0][1]
-    px, py = point[0], point[1]
-    for i in range(n):
-        ax, ay = hull[i]
-        bx, by = hull[(i + 1) % n]
-        # cross product of (b-a) x (p-a); negative → point is to the right → outside
-        if (bx - ax) * (py - ay) - (by - ay) * (px - ax) < 0:
-            return False
-    return True
 
 
 class PointInPolygonSlicer(Engine):
@@ -119,12 +61,14 @@ class PointInPolygonSlicer(Engine):
             for query in polytope.points:
                 found_points.extend(self._nearest_points(query, polytope.k))
             return found_points
-        if use_rust:
-            polytope_points = [tuple(point) for point in polytope.points]
-            found_points = extract_point_in_poly(self.points, polytope_points)
-        else:
-            hull = _convex_hull(polytope.points)
-            found_points = [p for p in self.points if _point_in_convex_hull(p, hull)]
+        if len(polytope.points) == 1:
+            # A single-vertex "polygon" is really a Point shape querying an exact
+            # location, not a real polygon: a containment test needs at least 3
+            # vertices, so resolve this as an exact coordinate match instead.
+            qx, qy = polytope.points[0]
+            return [p for p in self.points if p[0] == qx and p[1] == qy]
+        polytope_points = [tuple(point) for point in polytope.points]
+        found_points = extract_point_in_poly(self.points, polytope_points)
         return found_points
 
     def _nearest_points(self, query, k):

@@ -14,21 +14,7 @@ none of them supported ``method="nearest"`` for Point shapes. These tests exerci
 """
 
 import pytest
-from shapely.geometry import Point as ShapelyPoint  # noqa: E402
-from shapely.geometry.polygon import Polygon as ShapelyPolygon  # noqa: E402
 
-import polytope_feature.engine.optimised_point_in_polygon_slicer as optimised_point_in_polygon_slicer
-import polytope_feature.engine.optimised_quadtree_slicer as optimised_quadtree_slicer
-import polytope_feature.engine.point_in_polygon_slicer as point_in_polygon_slicer
-import polytope_feature.engine.quadtree_slicer as quadtree_slicer
-
-# The installed Rust extension in this environment exposes a query_polygon()/
-# extract_point_in_poly() signature that no longer matches what these engines call (a
-# pre-existing, unrelated binary/binding mismatch - confirmed to affect Box/Polygon
-# queries identically, before and after this change). Force the pure-Python fallback
-# paths so these tests exercise the actual Point/"nearest" logic instead of that
-# unrelated breakage.
-from polytope_feature.datacube.quadtree.quad_tree import QuadTree as PyQuadTree
 from polytope_feature.engine.engine import Engine
 from polytope_feature.engine.hullslicer import HullSlicer
 from polytope_feature.engine.optimised_point_in_polygon_slicer import (
@@ -39,35 +25,6 @@ from polytope_feature.engine.point_in_polygon_slicer import PointInPolygonSlicer
 from polytope_feature.engine.quadtree_slicer import QuadTreeSlicer
 from polytope_feature.polytope import Polytope
 from polytope_feature.shapes import ConvexPolytope, Point
-
-
-@pytest.fixture(autouse=True, scope="module")
-def _force_pure_python_fallback():
-    """Force the pure-Python fallback path on every 2-D slicer for the tests in this module.
-
-    Using ``monkeypatch`` (undone once every test in this module has run) rather than a plain
-    module-level assignment matters: a bare assignment takes effect as soon as this module is
-    imported, which is during collection -- before any test anywhere has run. Any other test
-    module collected afterwards (eg. test_quad_tree.py, alphabetically after this one) that
-    does ``from quadtree_slicer import use_rust`` would then permanently snapshot ``False``,
-    regardless of how faithfully a plain assignment here was later undone: reverting the
-    *module's* attribute does not change a name some other module already bound from it.
-    Scoping the patch to a fixture instead means it is only ever applied while a test in this
-    module is actually running (well after collection of every test module has finished), so it
-    can never leak into another module's own import-time snapshot of ``use_rust``.
-    """
-    mp = pytest.MonkeyPatch()
-    mp.setattr(quadtree_slicer, "use_rust", False)
-    mp.setattr(quadtree_slicer, "QuadTree", PyQuadTree)
-    mp.setattr(optimised_quadtree_slicer, "use_rust", False)
-    mp.setattr(optimised_quadtree_slicer, "QuadTree", PyQuadTree)
-    mp.setattr(point_in_polygon_slicer, "use_rust", False)
-    mp.setattr(optimised_point_in_polygon_slicer, "use_rust", False)
-    mp.setattr(optimised_point_in_polygon_slicer, "Point", ShapelyPoint, raising=False)
-    mp.setattr(optimised_point_in_polygon_slicer, "Polygon", ShapelyPolygon, raising=False)
-    yield
-    mp.undo()
-
 
 GRID = [(float(lat), float(lon)) for lat in range(5) for lon in range(5)]
 

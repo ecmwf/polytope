@@ -2,20 +2,13 @@ import logging
 
 import numpy as np
 
+from polytope_feature.polytope_rs import QuadTree
+
 from ..datacube.transformations.datacube_cyclic.datacube_cyclic import (
     DatacubeAxisCyclic,
 )
-from ._quadtree_axes import canonical_polytope, reorder_points
+from ._quadtree_axes import reorder_points
 from .engine import Engine
-
-use_rust = False
-try:
-    from polytope_feature.polytope_rs import QuadTree
-
-    use_rust = True
-except (ModuleNotFoundError, ImportError) as e:
-    print(f"Failed to load Rust extension with error: {e}, falling back to Python implementation.")
-    from ..datacube.quadtree.quad_tree import QuadTree
 
 
 class QuadTreeSlicer(Engine):
@@ -67,9 +60,14 @@ class QuadTreeSlicer(Engine):
             for query in self._query_points(polytope):
                 idxs.extend(self._nearest_indices(query, polytope.k, lon_ax))
             return idxs
-        if use_rust:
-            return self.quad_tree.query_polygon(0, self._query_points(polytope))
-        return [node.index for node in self.quad_tree.query_polygon(canonical_polytope(polytope))]
+        query_points = self._query_points(polytope)
+        if len(query_points) == 1:
+            # A single-vertex "polygon" is really a Point shape querying an exact
+            # location, not a real polygon: the Rust quadtree's polygon query needs at
+            # least 3 vertices, so resolve this as an exact coordinate match instead.
+            qlat, qlon = query_points[0]
+            return [i for i, (lat, lon) in enumerate(self.points) if lat == qlat and lon == qlon]
+        return self.quad_tree.query_polygon(0, query_points)
 
     def _nearest_indices(self, query, k, lon_ax):
         """k-NN lookup that accounts for a cyclic longitude axis.
@@ -94,10 +92,7 @@ class QuadTreeSlicer(Engine):
         candidates = set()
         for offset in offsets:
             shifted = (query[0], query[1] + offset)
-            if use_rust:
-                found = self.quad_tree.k_nearest_neighbor(shifted, k) or []
-            else:
-                found = self._python_knn(shifted, k)
+            found = self.quad_tree.k_nearest_neighbor(shifted, k) or []
             candidates.update(found)
 
         if not candidates:
@@ -128,12 +123,6 @@ class QuadTreeSlicer(Engine):
             if isinstance(t, DatacubeAxisCyclic):
                 return t.range[1] - t.range[0]
         return None
-
-    def _python_knn(self, query, k):
-        dists = np.sum((self.points_array - np.asarray(query)) ** 2, axis=1)
-        k = min(k, len(dists))
-        nearest = np.argpartition(dists, k - 1)[:k]
-        return nearest[np.argsort(dists[nearest])].tolist()
 
     def _sub_polytopes(self, polytope, datacube):
         # A polygon crossing the cyclic longitude seam is split into canonical pieces
