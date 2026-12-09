@@ -62,16 +62,72 @@ class QuadTreeSlicer(Engine):
         if polytope.method == "nearest":
             # Each nearest polytope carries its own query point(s) and k, so it can be
             # resolved on its own: this keeps the result (and tag) tied to the request.
+            lon_ax = datacube._axes["longitude"]
             idxs = []
-            for query in self._query_points(polytope, datacube._axes["longitude"]):
-                if use_rust:
-                    idxs.extend(self.quad_tree.k_nearest_neighbor(query, polytope.k) or [])
-                else:
-                    idxs.extend(self._python_knn(query, polytope.k))
+            for query in self._query_points(polytope):
+                idxs.extend(self._nearest_indices(query, polytope.k, lon_ax))
             return idxs
         if use_rust:
             return self.quad_tree.query_polygon(0, self._query_points(polytope))
         return [node.index for node in self.quad_tree.query_polygon(canonical_polytope(polytope))]
+
+    def _nearest_indices(self, query, k, lon_ax):
+        """k-NN lookup that accounts for a cyclic longitude axis.
+
+        The quadtree/Euclidean kNN search has no notion of a periodic axis: a query
+        point just below the seam (e.g. lon=0.01 on a [0, 360) axis) and a stored point
+        just above it (e.g. lon=359.99) are numerically ~360 apart even though they are
+        geographically only ~0.02 degrees apart. Left unhandled, "nearest" queries near
+        the antimeridian/seam would silently return the wrong (far away) points instead
+        of the true nearest ones.
+
+        We resolve this by also querying with the query point shifted by a full period
+        in each direction (its "other copies" around the cyclic seam), merging the
+        resulting candidates, and re-ranking them all by true periodic distance. This
+        costs a small constant factor (up to 3 quadtree queries instead of 1) but is
+        exact, unlike trying to teach the quadtree itself about periodicity.
+        """
+        is_cyclic = getattr(lon_ax, "is_cyclic", False)
+        axis_range = self._cyclic_axis_range(lon_ax) if is_cyclic else None
+        offsets = [0.0, axis_range, -axis_range] if axis_range else [0.0]
+
+        candidates = set()
+        for offset in offsets:
+            shifted = (query[0], query[1] + offset)
+            if use_rust:
+                found = self.quad_tree.k_nearest_neighbor(shifted, k) or []
+            else:
+                found = self._python_knn(shifted, k)
+            candidates.update(found)
+
+        if not candidates:
+            return []
+
+        candidate_idxs = list(candidates)
+        pts = self.points_array[candidate_idxs]
+        lat_d = pts[:, 0] - query[0]
+        lon_d = pts[:, 1] - query[1]
+        if axis_range:
+            # Wrap the longitude delta into (-axis_range/2, axis_range/2] so the
+            # distance reflects the shortest way around the cyclic axis.
+            lon_d = (lon_d + axis_range / 2) % axis_range - axis_range / 2
+        d2 = lat_d**2 + lon_d**2
+        order = np.argsort(d2)[:k]
+        return [candidate_idxs[i] for i in order]
+
+    @staticmethod
+    def _cyclic_axis_range(axis):
+        """The ``(upper - lower)`` period of ``axis``'s cyclic transformation, or None.
+
+        Reads the range straight from the ``DatacubeAxisCyclic`` transformation itself rather
+        than ``axis.range`` (set lazily, as a side effect of a transformation's own remapping
+        calls - eg. ``_remap_val_to_axis_range``), which a fresh axis may not have had
+        populated yet by the time a nearest query reaches this engine.
+        """
+        for t in axis.transformations:
+            if isinstance(t, DatacubeAxisCyclic):
+                return t.range[1] - t.range[0]
+        return None
 
     def _python_knn(self, query, k):
         dists = np.sum((self.points_array - np.asarray(query)) ** 2, axis=1)
