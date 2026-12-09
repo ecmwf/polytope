@@ -5,21 +5,13 @@ from copy import copy
 
 import numpy as np
 
+from polytope_feature.polytope_rs import QuadTree
+
 from ..datacube.transformations.datacube_cyclic.datacube_cyclic import (
     DatacubeAxisCyclic,
 )
-from ._quadtree_axes import canonical_polytope, reorder_points
+from ._quadtree_axes import reorder_points
 from .engine import Engine
-
-use_rust = False
-try:
-    from polytope_feature.polytope_rs import QuadTree
-
-    use_rust = True
-
-except (ModuleNotFoundError, ImportError) as e:
-    print(f"Failed to load Rust extension with error: {e}, falling back to Python implementation.")
-    from ..datacube.quadtree.quad_tree import QuadTree
 
 
 class OptimisedQuadTreeSlicer(Engine):
@@ -72,10 +64,15 @@ class OptimisedQuadTreeSlicer(Engine):
 
         self.build_local_quadtree(polytope)
         # extract a single polygon
-        if use_rust:
-            polygon_points = self.quad_tree.query_polygon(0, reorder_points(polytope.points, polytope.axes()))
+        query_points = reorder_points(polytope.points, polytope.axes())
+        if len(query_points) == 1:
+            # A single-vertex "polygon" is really a Point shape querying an exact
+            # location, not a real polygon: the Rust quadtree's polygon query needs at
+            # least 3 vertices, so resolve this as an exact coordinate match instead.
+            qlat, qlon = query_points[0]
+            polygon_points = [i for i, (lat, lon) in enumerate(self.bbox_points) if lat == qlat and lon == qlon]
         else:
-            polygon_points = self.quad_tree.query_polygon(canonical_polytope(polytope))
+            polygon_points = self.quad_tree.query_polygon(0, query_points)
 
         # for point in polygon_points:
         #     assert self.bbox_points[point] in self.bbox_points
@@ -119,14 +116,9 @@ class OptimisedQuadTreeSlicer(Engine):
                         seen[actual_index] = (lat_val, lon_val)
                 continue
             for value in local_points:
-                if use_rust:
-                    actual_index = self.bbox_indexes[value]
-                    lat_val = self.bbox_points[value][0]
-                    lon_val = self.bbox_points[value][1]
-                else:
-                    actual_index = self.bbox_indexes[value.index]
-                    lat_val = value.item[0]
-                    lon_val = value.item[1]
+                actual_index = self.bbox_indexes[value]
+                lat_val = self.bbox_points[value][0]
+                lon_val = self.bbox_points[value][1]
                 if actual_index not in seen:
                     seen[actual_index] = (lat_val, lon_val)
 

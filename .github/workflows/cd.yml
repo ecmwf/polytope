@@ -14,18 +14,5 @@ jobs:
       pyversions: "['39','310','311','312','313','314']"
       env_vars: |
         {
-          "USE_RUST": "1",
-          "SETUPTOOLS_RUST_CARGO_PROFILE": "release"
-        }
-
-  pypi_purepython:
-    needs: pypi_binwheels
-    uses: ecmwf/reusable-workflows/.github/workflows/cd-pypi.yml@v2
-    secrets: inherit
-    with:
-      buildargs: "--sdist"
-      env_vars: |
-        {
-          "USE_RUST": "0",
           "SETUPTOOLS_RUST_CARGO_PROFILE": "release"
         }

@@ -2,20 +2,11 @@ from copy import copy
 
 import numpy as np
 
+from polytope_feature.polytope_rs import extract_point_in_poly_bbox
+
 from ..datacube.datacube_axis import IntDatacubeAxis
 from ..datacube.tensor_index_tree import TensorIndexTree
 from .engine import Engine
-
-use_rust = False
-try:
-    from polytope_feature.polytope_rs import extract_point_in_poly_bbox
-
-    use_rust = True
-except (ModuleNotFoundError, ImportError) as e:
-    print(f"Failed to load Rust extension with error: {e}, falling back to Python implementation.")
-
-    from shapely.geometry import Point
-    from shapely.geometry.polygon import Polygon
 
 
 class OptimisedPointInPolygonSlicer(Engine):
@@ -91,18 +82,8 @@ class OptimisedPointInPolygonSlicer(Engine):
             qx, qy = polytope.points[0]
             return [p for p in self.bbox_points if p[0] == qx and p[1] == qy]
 
-        if use_rust:
-            polytope_points = [tuple(point) for point in polytope.points]
-            found_points = extract_point_in_poly_bbox(self.points, polytope_points)
-        else:
-            self.find_points_in_bbox(polytope)
-
-            found_points = []
-            polygon = Polygon(polytope.points)
-            for point in self.bbox_points:
-                new_point = Point(point[0], point[1])
-                if polygon.contains(new_point):
-                    found_points.append(point)
+        polytope_points = [tuple(point) for point in polytope.points]
+        found_points = extract_point_in_poly_bbox(self.points, polytope_points)
         return found_points
 
     def _nearest_points(self, query, k):

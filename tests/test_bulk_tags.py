@@ -211,10 +211,6 @@ class TestQuadTreeTags:
             (4.0, 4.0): set(),
         }
 
-    def test_python_knn_fallback_matches(self):
-        slicer = QuadTreeSlicer(GRID)
-        assert [GRID[i] for i in slicer._python_knn((1.0, 1.4), 2)] == [(1.0, 1.0), (1.0, 2.0)]
-
 
 # ---------------------------------------------------------------------------
 # Engines declare whether they batch polytopes; slice() groups combinations

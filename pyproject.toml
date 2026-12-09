@@ -39,7 +39,6 @@ dependencies = [
     "xarray",
     "conflator",
     "protobuf",
-    "shapely",
     "mapbox_earcut",
 ]
 

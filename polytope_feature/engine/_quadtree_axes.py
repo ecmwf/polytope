@@ -1,5 +1,3 @@
-from copy import copy
-
 # The point cloud returned by Datacube.find_point_cloud() (see e.g.
 # datacube/backends/xarray.py::find_point_cloud -> grid_latlon_points()) is always ordered
 # (latitude, longitude). Request shapes (see shapes.py) may declare their axes - and
@@ -22,16 +20,3 @@ def reorder_points(points, axes):
         return [tuple(pt) for pt in points]
     perm = axis_permutation(axes)
     return [tuple(pt[i] for i in perm) for pt in points]
-
-
-def canonical_polytope(polytope):
-    """Return a polytope whose axes and points are aligned in canonical (latitude, longitude)
-    order, matching the point cloud's coordinate layout. A shallow copy is returned only when
-    reordering is actually needed, so the caller's original shape (and its declared axis
-    order) is never mutated in place."""
-    if list(polytope.axes()) == list(CANONICAL_AXES):
-        return polytope
-    reordered = copy(polytope)
-    reordered._axes = list(CANONICAL_AXES)
-    reordered.points = reorder_points(polytope.points, polytope.axes())
-    return reordered

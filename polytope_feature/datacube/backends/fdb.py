@@ -7,10 +7,7 @@ import numpy as np
 
 from ...utility.exceptions import BadGridError, BadRequestError, GribJumpNoIndexError
 from ...utility.geometry import nearest_pt
-from ..tensor_index_tree import (
-    BulkGridTensorIndexNode,
-    BulkMergedTensorIndexNode,
-)
+from ..tensor_index_tree import BulkGridTensorIndexNode, BulkMergedTensorIndexNode
 from ..tree_fold import fold_spatial_rows
 from ..tree_values import is_array, values_hash_key
 from .datacube import Datacube, TensorIndexTree
