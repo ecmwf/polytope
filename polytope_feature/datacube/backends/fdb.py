@@ -607,21 +607,3 @@ class FDBDatacube(Datacube):
 
     def ax_vals(self, name):
         return self.fdb_coordinates.get(name, None)
-
-    def prep_tree_encoding(self, node, unwanted_path=None):
-        # TODO: prepare the tree for protobuf encoding
-        # ie transform all axes for gribjump and adding the index property on the leaves
-        if unwanted_path is None:
-            unwanted_path = {}
-
-        ax = node.axis
-        new_node, unwanted_path = ax.unmap_tree_node(node, unwanted_path)
-
-        if len(node.children) != 0:
-            for c in new_node.children:
-                self.prep_tree_encoding(c, unwanted_path)
-
-    def prep_tree_decoding(self, tree):
-        # TODO: transform the tree after decoding from protobuf
-        # ie unstransform all axes from gribjump and put the indexes back as a leaf/extra node
-        pass
