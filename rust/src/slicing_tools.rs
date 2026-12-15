@@ -2,12 +2,21 @@ use std::error::Error;
 use geo::{LineString, Polygon, point, ConvexHull, CoordsIter};
 use std::fmt;
 
+/// Point-in-polygon test, inclusive of the boundary: a point lying exactly on an edge
+/// (or vertex) of the polygon counts as "contained".
+///
+/// This reproduces the original "vertical extent" semantics (find where the polygon
+/// boundary crosses the vertical line through `point`, then check `point`'s y value
+/// lies within that closed interval) but finds those boundary crossings by walking
+/// consecutive polygon *edges* - O(n) in the number of vertices - rather than the
+/// previous implementation, which tested every vertex above the line against every
+/// vertex below it (O(n^2)), treating the polygon as an unordered point set.
 pub fn is_contained_in(point: [f64; 2], polygon_points: &[[f64; 2]]) -> bool {
-    let (min_y, max_y) = _slice_2D_vertical_extents(polygon_points, point[0]);
+    let (min_y, max_y) = _slice_2d_vertical_extents(polygon_points, point[0]);
     point[1] >= min_y && point[1] <= max_y
 }
 
-fn _slice_2D_vertical_extents(polygon_points: &[[f64; 2]], val: f64) -> (f64, f64) {
+fn _slice_2d_vertical_extents(polygon_points: &[[f64; 2]], val: f64) -> (f64, f64) {
     let intersects = _find_intersects(polygon_points, 0, val);
     intersects.iter().fold(
         (f64::INFINITY, f64::NEG_INFINITY),
@@ -15,63 +24,86 @@ fn _slice_2D_vertical_extents(polygon_points: &[[f64; 2]], val: f64) -> (f64, f6
     )
 }
 
-// Restricted to 2D points for now
-fn _find_intersects(
-    polytope_points: &[[f64; 2]],
-    slice_axis_idx: usize,
-    value: f64,
-) -> Vec<[f64; 2]> {
+/// Find all points where the polygon boundary crosses (or touches) the plane
+/// `axis == value`, walking consecutive edges only (O(n) in the number of vertices).
+fn _find_intersects(ring: &[[f64; 2]], axis: usize, value: f64) -> Vec<[f64; 2]> {
+    let n = ring.len();
     let mut intersects = Vec::new();
+    if n < 2 {
+        return intersects;
+    }
+    for i in 0..n {
+        let a = ring[i];
+        let b = ring[(i + 1) % n];
+        let (av, bv) = (a[axis], b[axis]);
 
-    let is_above = |point: &&[f64; 2]| point[slice_axis_idx] >= value;
-    let is_below = |point: &&[f64; 2]| point[slice_axis_idx] <= value;
+        // Vertex lies exactly on the plane.
+        if av == value {
+            intersects.push(a);
+        }
 
-    for &a in polytope_points.iter().filter(is_above) {
-        for &b in polytope_points.iter().filter(is_below) {
-            // Skip duplicate incident case
-            if a == b {
-                continue;
-            }
-
-            // Edge is incident with the slice plane
-            if (slice_axis_idx == 0 && a[0] == b[0])
-                || (slice_axis_idx == 1 && a[1] == b[1])
-            {
-                intersects.push(b);
-                continue;
-            }
-
-            let denom = if slice_axis_idx == 0 { a[0] - b[0] } else { a[1] - b[1] };
-            if denom.abs() < f64::EPSILON {
-                continue; // avoid division by zero
-            }
-
-            let t = (value - if slice_axis_idx == 0 { b[0] } else { b[1] }) / denom;
-            let intersect = lerp(a, b, t);
-            intersects.push(intersect);
+        // Edge crosses the plane (strictly, so we don't double-count vertices already
+        // handled above).
+        if (av < value && bv > value) || (av > value && bv < value) {
+            let t = (value - av) / (bv - av);
+            intersects.push([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]);
         }
     }
-
     intersects
 }
 
-fn lerp(a: [f64; 2], b: [f64; 2], t: f64) -> [f64; 2] {
-    [
-        b[0] + t * (a[0] - b[0]),
-        b[1] + t * (a[1] - b[1]),
-    ]
-}
-
-
-fn polygon_extents(polytope_points: &Vec<[f64;2]>, slice_axis_idx: usize) -> (f64, f64){
-    let (min_val, max_val) = polytope_points.into_iter().fold(
+fn polygon_extents(polytope_points: &[[f64; 2]], slice_axis_idx: usize) -> (f64, f64) {
+    polytope_points.iter().fold(
         (f64::INFINITY, f64::NEG_INFINITY),
         |(min, max), polytope_point| {
-            let value = if slice_axis_idx == 0 { polytope_point[0] } else { polytope_point[1] }; // Select the correct axis
+            let value = polytope_point[slice_axis_idx];
             (min.min(value), max.max(value))
         },
-    );
-    (min_val, max_val)
+    )
+}
+
+/// Clip an ordered convex polygon ring against the half-plane `axis <= value`,
+/// returning (left_ring, right_ring) each still in boundary order (no re-ordering /
+/// convex-hull recomputation needed afterwards).
+///
+/// This walks the ring edge by edge (consecutive vertex pairs only) which is O(n) in
+/// the number of vertices - as opposed to the previous implementation, which tested
+/// *every* vertex above the plane against *every* vertex below it (O(n^2)), and then
+/// had to run a full convex-hull reconstruction on the result because the partitioned
+/// points were no longer in boundary order. Because clipping a convex polygon with a
+/// half-plane always yields another convex polygon, and because this routine emits
+/// vertices while walking the ring in order, the output ring is already correctly
+/// ordered and convex - no hull step required.
+fn clip_in_two(ring: &[[f64; 2]], value: f64, axis: usize) -> (Vec<[f64; 2]>, Vec<[f64; 2]>) {
+    let n = ring.len();
+    let mut left = Vec::with_capacity(n + 2);
+    let mut right = Vec::with_capacity(n + 2);
+
+    for i in 0..n {
+        let curr = ring[i];
+        let prev = ring[(i + n - 1) % n];
+
+        let prev_in = prev[axis] <= value;
+        let curr_in = curr[axis] <= value;
+
+        if prev_in != curr_in {
+            // Edge crosses the slicing plane: compute and emit the intersection point
+            // to both sides before the current vertex.
+            let denom = curr[axis] - prev[axis];
+            let t = (value - prev[axis]) / denom;
+            let intersect = [prev[0] + t * (curr[0] - prev[0]), prev[1] + t * (curr[1] - prev[1])];
+            left.push(intersect);
+            right.push(intersect);
+        }
+
+        if curr_in {
+            left.push(curr);
+        } else {
+            right.push(curr);
+        }
+    }
+
+    (left, right)
 }
 
 pub fn slice_in_two(
@@ -94,36 +126,10 @@ pub fn slice_in_two(
         return Ok((None, Some(polytope_points.clone())));
     }
 
-    // Only compute intersects when we *know* they’re needed
-    let intersects = _find_intersects(polytope_points, slice_axis_idx, value);
-    let mut left_points = Vec::with_capacity(polytope_points.len() + intersects.len());
-    let mut right_points = Vec::with_capacity(polytope_points.len() + intersects.len());
+    let (left_points, right_points) = clip_in_two(polytope_points, value, slice_axis_idx);
 
-    // Partition points
-    for &point in polytope_points {
-        if point[slice_axis_idx] <= value {
-            left_points.push(point);
-        } else {
-            right_points.push(point);
-        }
-    }
-
-    // Add intersecting points to both sides
-    left_points.extend_from_slice(&intersects);
-    right_points.extend_from_slice(&intersects);
-
-    // Skip convex hull construction if one side has too few points
-    let left_polygon = if left_points.len() >= 3 {
-        find_qhull_points3(&left_points)?
-    } else {
-        None
-    };
-
-    let right_polygon = if right_points.len() >= 3 {
-        find_qhull_points3(&right_points)?
-    } else {
-        None
-    };
+    let left_polygon = if left_points.len() >= 3 { Some(left_points) } else { None };
+    let right_polygon = if right_points.len() >= 3 { Some(right_points) } else { None };
 
     Ok((left_polygon, right_polygon))
 }
@@ -147,30 +153,29 @@ fn close_ring(coords: &Vec<[f64; 2]>) -> Vec<[f64; 2]> {
     closed
 }
 
-fn find_qhull_points2(points: &Vec<[f64; 2]>) -> Vec<[f64; 2]> {
+/// Compute the convex hull of an arbitrary (possibly unordered) point set and return it
+/// as an ordered ring (no duplicated closing vertex).
+///
+/// This is only needed *once*, at the very start of a polygon query
+/// (`QuadTree::query_polygon`), to turn whatever vertex order the caller supplied into a
+/// proper ordered convex ring. From that point on, `slice_in_two`/`clip_in_two`
+/// preserve both convexity and ordering through every recursive split, so there is no
+/// need to recompute the hull again at every quadtree level (as the previous
+/// implementation did, once per slice - i.e. up to 3 times per tree node visited).
+pub fn convex_hull_order(points: &Vec<[f64; 2]>) -> Vec<[f64; 2]> {
     let poly = vec_to_polygon(points);
     let hull = poly.convex_hull();
 
-    // unique_points
     let exterior_coords = hull.exterior().coords_iter().collect::<Vec<_>>();
 
     // exterior_coords is closed, so remove the last point (duplicate of first)
+    if exterior_coords.len() <= 1 {
+        return Vec::new();
+    }
     exterior_coords[..exterior_coords.len() - 1]
         .iter()
         .map(|c| [c.x, c.y])
         .collect()
-}
-
-fn find_qhull_points3(points: &Vec<[f64; 2]>) -> Result<Option<Vec<[f64; 2]>>, QhullError> {
-    // If empty input, return None
-    if points.is_empty() {
-        return Ok(None);
-    }
-
-    // Use your hull function here
-    let hull_points = find_qhull_points2(points);
-
-    Ok(Some(hull_points))
 }
 
 #[derive(Debug)]
